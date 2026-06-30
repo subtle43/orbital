@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Orbital — Space Launch Simulator</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<!-- Top status bar -->
+<div id="topbar" class="panel">
+  <span class="tb"><b id="met">T+ 00:00:00</b></span>
+  <span class="tb">WARP <b id="warp">1x</b></span>
+  <span class="tb">HOLD <b id="hold">OFF</b></span>
+  <span class="tb" id="pausedTag" style="display:none;color:#ffcf5a">PAUSED</span>
+  <span class="tb" id="stateTag"></span>
+</div>
+
+<!-- Flight telemetry (left) -->
+<div id="flight" class="panel">
+  <div class="ph">FLIGHT</div>
+  <div class="row"><span>Altitude</span><b id="alt">—</b></div>
+  <div class="row"><span>Speed</span><b id="spd">—</b></div>
+  <div class="row"><span>Vert. speed</span><b id="vspd">—</b></div>
+  <div class="row"><span>Stage</span><b id="stage">—</b></div>
+  <div class="row"><span>Fuel</span><b id="fuel">—</b></div>
+  <div class="row"><span>Mass</span><b id="mass">—</b></div>
+  <div class="row"><span>Thrust acc</span><b id="thr">—</b></div>
+  <div class="row"><span>TWR</span><b id="twr">—</b></div>
+</div>
+
+<!-- Orbit info (right) -->
+<div id="orbit" class="panel">
+  <div class="ph">ORBIT — <span id="body">Earth</span></div>
+  <div class="row"><span>Apoapsis</span><b id="apo">—</b></div>
+  <div class="row"><span>Periapsis</span><b id="peri">—</b></div>
+  <div class="row"><span>Eccentricity</span><b id="ecc">—</b></div>
+  <div class="row"><span>Inclination</span><b id="inc">—</b></div>
+  <div class="row"><span>Period</span><b id="per">—</b></div>
+  <div class="row"><span>To apoapsis</span><b id="tapo">—</b></div>
+  <div class="row sep"><span>Moon dist</span><b id="moondist">—</b></div>
+  <div class="row"><span>Moon rel. v</span><b id="moonrel">—</b></div>
+</div>
+
+<!-- Throttle (bottom-left) -->
+<div id="throttleBox" class="panel">
+  <div class="ph">THROTTLE <span id="throttlePct">0%</span></div>
+  <div id="throttleTrack"><div id="throttleFill"></div></div>
+</div>
+
+<!-- Controls help (bottom-right) -->
+<div id="help" class="panel">
+  <div class="ph">CONTROLS <span class="dim" id="helpToggle">[hide]</span></div>
+  <div id="helpBody">
+    <div><kbd>Shift</kbd>/<kbd>Ctrl</kbd> throttle up/down &nbsp; <kbd>Z</kbd>/<kbd>X</kbd> full/cut</div>
+    <div><kbd>W</kbd><kbd>S</kbd> pitch &nbsp; <kbd>A</kbd><kbd>D</kbd> yaw &nbsp; <kbd>Q</kbd><kbd>E</kbd> roll &nbsp; <kbd>Space</kbd> stage</div>
+    <div><kbd>1</kbd>pro <kbd>2</kbd>retro <kbd>3</kbd>rad-out <kbd>4</kbd>rad-in <kbd>5</kbd>norm <kbd>6</kbd>anti <kbd>7</kbd>→Moon <kbd>0</kbd>off</div>
+    <div><kbd>,</kbd>/<kbd>.</kbd> time warp &nbsp; <kbd>P</kbd> pause</div>
+    <div><kbd>C</kbd> follow &nbsp; <kbd>F</kbd> fit system &nbsp; <kbd>G</kbd> zoom ship &nbsp; drag orbit · wheel zoom</div>
+    <div><kbd>Esc</kbd> scenarios &nbsp; <kbd>Backspace</kbd> restart</div>
+  </div>
+</div>
+
+<!-- Center transient message -->
+<div id="msg"></div>
+
+<!-- Scenario menu overlay -->
+<div id="menu">
+  <div id="menuCard">
+    <h1>ORBITAL</h1>
+    <p class="tag">A 3D space launch simulator with real Newtonian physics — Earth, Moon, and a multi-stage rocket.</p>
+    <div class="scenarios">
+      <button data-s="pad">
+        <span class="st">Launch Pad</span>
+        <span class="sd">Lift off from Earth. Fly a gravity turn to orbit. The full challenge.</span>
+      </button>
+      <button data-s="leo">
+        <span class="st">Low Earth Orbit</span>
+        <span class="sd">Start in a 300 km circular orbit with the trans-lunar stage fueled.</span>
+      </button>
+      <button data-s="tli">
+        <span class="st">Trans-Lunar Coast</span>
+        <span class="sd">Already on a transfer trajectory toward the Moon — brake into lunar orbit.</span>
+      </button>
+      <button data-s="llo">
+        <span class="st">Low Lunar Orbit</span>
+        <span class="sd">Circling the Moon at 100 km. Explore lunar orbital mechanics.</span>
+      </button>
+    </div>
+    <p class="tag dim">Tip: open the orbit panel readouts (right) and watch apoapsis/periapsis as you burn.</p>
+    <button id="closeMenu" class="ghost">Resume</button>
+  </div>
+</div>
+
+<script src="three.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

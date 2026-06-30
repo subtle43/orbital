@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+
+# Claude Code tooling
+.claude/
+
+# OS cruft
+Thumbs.db
+.DS_Store
+
+# Large raw NASA texture sources. The FINAL baked textures
+# (assets/earth_surface.jpg, assets/moon_surface.jpg) are committed and are all
+# the game needs; regenerate these via make_assets.py after re-downloading the
+# originals (URLs in the README credits).
+assets/earth_day.jpg
+assets/earth_day_hi.jpg
+assets/earth_clouds.png
+assets/moon.jpg
+assets/moon_4k.tif
+assets/moon_hi.jpg

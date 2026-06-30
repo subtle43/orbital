@@ -1,0 +1,118 @@
+:root{
+  --bg:#05070d;
+  --cyan:#5ad1ff;
+  --green:#5affa0;
+  --amber:#ffcf5a;
+  --red:#ff6b6b;
+  --panel:rgba(10,16,28,0.72);
+  --line:rgba(90,209,255,0.25);
+  --text:#cfe3f2;
+  --dim:#7f93a8;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);}
+body{
+  font-family:"Consolas","SFMono-Regular",Menlo,monospace;
+  color:var(--text);
+  user-select:none;
+  -webkit-font-smoothing:antialiased;
+}
+#view{display:block;width:100vw;height:100vh;cursor:grab;}
+#view.dragging{cursor:grabbing;}
+
+.panel{
+  position:fixed;
+  background:var(--panel);
+  border:1px solid var(--line);
+  border-radius:8px;
+  padding:8px 11px;
+  backdrop-filter:blur(6px);
+  box-shadow:0 4px 24px rgba(0,0,0,.45);
+  font-size:12.5px;
+  line-height:1.55;
+  z-index:5;
+}
+.ph{
+  color:var(--cyan);
+  letter-spacing:.14em;
+  font-size:10.5px;
+  margin-bottom:5px;
+  text-transform:uppercase;
+}
+.row{display:flex;justify-content:space-between;gap:18px;}
+.row span{color:var(--dim);}
+.row b{color:var(--text);font-weight:600;}
+.row.sep{margin-top:5px;padding-top:5px;border-top:1px solid rgba(255,255,255,.07);}
+
+/* top bar */
+#topbar{
+  top:12px;left:50%;transform:translateX(-50%);
+  display:flex;gap:20px;align-items:center;padding:7px 16px;
+}
+#topbar .tb{color:var(--dim);font-size:11px;letter-spacing:.08em;}
+#topbar .tb b{color:var(--text);}
+#met{color:var(--cyan)!important;}
+
+#flight{top:12px;left:12px;min-width:172px;}
+#orbit{top:12px;right:12px;min-width:182px;}
+#body{color:var(--green);}
+
+#throttleBox{bottom:14px;left:12px;width:172px;}
+#throttlePct{color:var(--green);float:right;}
+#throttleTrack{
+  height:12px;border:1px solid var(--line);border-radius:6px;overflow:hidden;
+  background:rgba(0,0,0,.4);
+}
+#throttleFill{
+  height:100%;width:0%;
+  background:linear-gradient(90deg,var(--green),var(--amber),var(--red));
+  transition:width .05s linear;
+}
+
+#help{bottom:14px;right:12px;max-width:330px;font-size:11px;line-height:1.7;}
+#help .dim{color:var(--dim);cursor:pointer;float:right;font-size:10px;}
+kbd{
+  background:rgba(90,209,255,.13);border:1px solid var(--line);border-radius:4px;
+  padding:0 4px;font-size:10.5px;color:var(--cyan);
+}
+
+#msg{
+  position:fixed;top:60px;left:50%;transform:translateX(-50%);
+  z-index:6;color:var(--amber);font-size:14px;letter-spacing:.03em;
+  text-shadow:0 2px 12px rgba(0,0,0,.8);opacity:0;transition:opacity .3s;
+  pointer-events:none;text-align:center;
+}
+#msg.show{opacity:1;}
+
+/* menu */
+#menu{
+  position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;
+  background:radial-gradient(circle at 50% 30%,rgba(20,40,70,.55),rgba(3,5,10,.92));
+  backdrop-filter:blur(3px);
+}
+#menu.hidden{display:none;}
+#menuCard{
+  width:min(560px,92vw);background:var(--panel);border:1px solid var(--line);
+  border-radius:14px;padding:26px 30px;box-shadow:0 16px 60px rgba(0,0,0,.6);
+}
+#menuCard h1{
+  margin:0;font-size:30px;letter-spacing:.34em;color:var(--cyan);font-weight:700;
+}
+#menuCard .tag{color:var(--text);font-size:12.5px;margin:8px 0 18px;line-height:1.6;}
+#menuCard .tag.dim{color:var(--dim);margin:16px 0 0;}
+.scenarios{display:grid;grid-template-columns:1fr 1fr;gap:11px;}
+.scenarios button{
+  text-align:left;background:rgba(90,209,255,.06);border:1px solid var(--line);
+  border-radius:9px;padding:12px 13px;color:var(--text);cursor:pointer;
+  display:flex;flex-direction:column;gap:5px;transition:all .12s;
+}
+.scenarios button:hover{background:rgba(90,209,255,.16);border-color:var(--cyan);transform:translateY(-1px);}
+.scenarios .st{color:var(--cyan);font-size:14px;font-weight:600;letter-spacing:.04em;}
+.scenarios .sd{color:var(--dim);font-size:11px;line-height:1.5;}
+.ghost{
+  margin-top:18px;width:100%;background:transparent;border:1px solid var(--line);
+  color:var(--text);border-radius:9px;padding:10px;cursor:pointer;letter-spacing:.1em;
+  font-family:inherit;font-size:12px;transition:all .12s;
+}
+.ghost:hover{background:rgba(90,209,255,.12);border-color:var(--cyan);}
+@media (max-width:560px){.scenarios{grid-template-columns:1fr;}}

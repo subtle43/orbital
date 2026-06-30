@@ -1,0 +1,4 @@
+# Runtime
+panda3d>=1.10.15
+# Asset tooling (regenerating textures / icon via make_assets.py, make_icon.py)
+pillow>=10.0.0
