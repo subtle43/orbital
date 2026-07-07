@@ -18,7 +18,7 @@ from panda3d.core import (
     loadPrcFileData, Filename, WindowProperties,
     GeomVertexFormat, GeomVertexData, GeomVertexWriter,
     GeomTriangles, GeomLines, GeomPoints, Geom, GeomNode,
-    NodePath, Texture, SamplerState,
+    NodePath, Texture, SamplerState, Shader, CardMaker,
     AmbientLight, DirectionalLight, LineSegs, MouseButton,
     TextNode, TransparencyAttrib, ColorBlendAttrib, CullFaceAttrib,
     Vec3, Vec4, Point3,
@@ -37,6 +37,58 @@ from direct.gui.DirectGui import DirectButton, DirectFrame, DirectLabel
 import physics as P
 
 SCALE = 1e-6  # metres -> render units (1 unit = 1000 km)
+
+# One sun direction shared by the light, the Earth shader and the sun sprite.
+_sd = (1.0, 0.55, 0.8)
+_sl = math.sqrt(_sd[0] ** 2 + _sd[1] ** 2 + _sd[2] ** 2)
+SUN_DIR = (_sd[0] / _sl, _sd[1] / _sl, _sd[2] / _sl)
+
+# Day/night Earth shader: blends the Blue Marble day map into NASA city lights
+# across the terminator, adds ocean specular glints and a fresnel blue rim.
+EARTH_VERT = """#version 120
+uniform mat4 p3d_ModelViewProjectionMatrix;
+uniform mat4 p3d_ModelMatrix;
+attribute vec4 p3d_Vertex;
+attribute vec3 p3d_Normal;
+attribute vec2 p3d_MultiTexCoord0;
+varying vec2 uv;
+varying vec3 wn;
+varying vec3 wp;
+void main() {
+  gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+  uv = p3d_MultiTexCoord0;
+  wn = normalize(mat3(p3d_ModelMatrix) * p3d_Normal);
+  wp = (p3d_ModelMatrix * p3d_Vertex).xyz;
+}
+"""
+EARTH_FRAG = """#version 120
+uniform sampler2D day_tex;
+uniform sampler2D night_tex;
+uniform sampler2D spec_tex;
+uniform vec3 sun_dir;
+uniform vec3 cam_pos;
+varying vec2 uv;
+varying vec3 wn;
+varying vec3 wp;
+void main() {
+  vec3 n = normalize(wn);
+  vec3 v = normalize(cam_pos - wp);
+  vec3 s = normalize(sun_dir);
+  float d = dot(n, s);
+  float dayw = smoothstep(-0.04, 0.22, d);
+  vec3 day = texture2D(day_tex, uv).rgb;
+  vec3 night = texture2D(night_tex, uv).rgb;
+  vec3 lit = day * (0.07 + 0.88 * max(d, 0.0));
+  vec3 col = mix(night * 1.25 + day * 0.015, lit, dayw);
+  float sm = texture2D(spec_tex, uv).r;
+  vec3 h = normalize(s + v);
+  float spec = pow(max(dot(n, h), 0.0), 56.0) * sm * dayw;
+  col += vec3(0.9, 0.93, 1.0) * spec * 0.45;
+  float fr = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+  col += vec3(0.30, 0.50, 1.0) * fr * (0.16 + 0.6 * dayw);
+  gl_FragColor = vec4(col, 1.0);
+}
+"""
 
 CYAN = (0.35, 0.82, 1.0, 1)
 TXT = (0.81, 0.89, 0.95, 1)
@@ -160,6 +212,13 @@ class Orbital(ShowBase):
         self.cam_target = (P.EARTH.radius, 0.0, 0.0)
         self.LAUNCH_ALT = 14000.0       # m; pad + gantry shown below this altitude
         self.user_cam = False
+        # camera smoothing + shake + mission-event state
+        self.s_dist = None              # smoothed camera distance (m)
+        self.s_target = None            # smoothed camera target (sim metres)
+        self.prev_sim_t = 0.0
+        self.events = set()
+        self.max_q = 0.0
+        self.big_until = 0.0
         self.held = {}
         self.last_mouse = None
         self.paused = True
@@ -170,6 +229,7 @@ class Orbital(ShowBase):
         self.last_t = systime.perf_counter()
 
         self._load_fonts()
+        self._setup_audio()
         self._setup_lights()
         self._setup_bodies()
         self._setup_ship()
@@ -182,6 +242,26 @@ class Orbital(ShowBase):
         self.start_scenario("pad")
         self.show_menu(True)
         self.taskMgr.add(self.update, "update")
+
+    # ---- audio ----
+    def _setup_audio(self):
+        def sfx(rel):
+            p = resource(rel)
+            try:
+                return self.loader.loadSfx(Filename.fromOsSpecific(p).getFullpath()) \
+                    if os.path.exists(p) else None
+            except Exception:
+                return None
+        self.snd_rumble = sfx("assets/sounds/rumble.wav")
+        self.snd_click = sfx("assets/sounds/click.wav")
+        self.snd_stage = sfx("assets/sounds/stage.wav")
+        self.snd_chime = sfx("assets/sounds/chime.wav")
+        if self.snd_rumble:
+            self.snd_rumble.setLoop(True)
+
+    def click(self):
+        if self.snd_click:
+            self.snd_click.play()
 
     # ---- fonts / post-processing ----
     def _load_fonts(self):
@@ -212,7 +292,7 @@ class Orbital(ShowBase):
         sun = DirectionalLight("sun")
         sun.setColor((1.05, 1.01, 0.94, 1))   # neutral daylight
         self.sun_np = self.render.attachNewNode(sun)
-        self.sun_np.setPos(1, 0.55, 0.8)      # light comes from +x/+z, lighting the launch side
+        self.sun_np.setPos(Vec3(*SUN_DIR))    # light shines from the sun direction
         self.sun_np.lookAt(0, 0, 0)
         self.render.setLight(self.sun_np)
         amb = AmbientLight("amb")
@@ -232,7 +312,18 @@ class Orbital(ShowBase):
     def _setup_bodies(self):
         self.earth = make_uv_sphere(P.EARTH.radius * SCALE)
         et = self._tex("assets/earth_surface.jpg")
-        if et:
+        nt = self._tex("assets/earth_night.jpg")
+        st = self._tex("assets/earth_spec.jpg")
+        if et and nt and st:
+            # custom day/night shader (city lights, ocean glints, blue rim)
+            shader = Shader.make(Shader.SL_GLSL, vertex=EARTH_VERT, fragment=EARTH_FRAG)
+            self.earth.setShader(shader)
+            self.earth.setShaderInput("day_tex", et)
+            self.earth.setShaderInput("night_tex", nt)
+            self.earth.setShaderInput("spec_tex", st)
+            self.earth.setShaderInput("sun_dir", Vec3(*SUN_DIR))
+            self.earth.setShaderInput("cam_pos", Vec3(0, 0, 0))
+        elif et:
             self.earth.setTexture(et)
         else:
             self.earth.setColor(0.16, 0.42, 0.84, 1)
@@ -284,12 +375,42 @@ class Orbital(ShowBase):
             fin.setH(a)
             fin.reparentTo(self.ship)
 
-        self.flame = _cyl_cone(0.10, 0.0, -0.62, -1.3)  # base at nozzle, tip downward
-        self.flame.setColor(1.0, 0.69, 0.23, 1)
-        self.flame.setLightOff()
-        self.flame.setShaderOff()
-        self.flame.reparentTo(self.ship)
-        self.flame.hide()
+        # layered engine plume: additive orange outer cone + white-hot core +
+        # a billboard glow at the nozzle. All scale/flicker with throttle.
+        self.flame_root = self.ship.attachNewNode("flame")
+        self.flame_root.setLightOff()
+        self.flame_root.setShaderOff()
+        add_blend = ColorBlendAttrib.make(
+            ColorBlendAttrib.MAdd, ColorBlendAttrib.OOne, ColorBlendAttrib.OOne)
+        outer = _cyl_cone(0.11, 0.0, -0.62, -1.45)
+        outer.setColor(0.95, 0.42, 0.10, 1)
+        outer.setAttrib(add_blend)
+        outer.setDepthWrite(False)
+        outer.reparentTo(self.flame_root)
+        core = _cyl_cone(0.055, 0.0, -0.60, -1.05)
+        core.setColor(1.0, 0.86, 0.55, 1)
+        core.setAttrib(add_blend)
+        core.setDepthWrite(False)
+        core.reparentTo(self.flame_root)
+        gt = self._tex("assets/fx/glow.png")
+        self.eng_glow = None
+        if gt:
+            cm = CardMaker("eng_glow")
+            cm.setFrame(-1, 1, -1, 1)
+            self.eng_glow = self.flame_root.attachNewNode(cm.generate())
+            self.eng_glow.setTexture(gt)
+            self.eng_glow.setTransparency(TransparencyAttrib.MAlpha)
+            self.eng_glow.setAttrib(ColorBlendAttrib.make(
+                ColorBlendAttrib.MAdd, ColorBlendAttrib.OIncomingAlpha, ColorBlendAttrib.OOne))
+            self.eng_glow.setColor(1.0, 0.62, 0.25, 1)
+            self.eng_glow.setScale(0.5)
+            self.eng_glow.setPos(0, -0.72, 0)
+            self.eng_glow.setBillboardPointEye()
+            self.eng_glow.setDepthWrite(False)
+        self.flame_root.hide()
+
+        # jettisoned-stage debris (cosmetic), spawned on staging
+        self.debris = []
 
         # launch pad (shown only during ascent; built along +Y like the ship)
         self.pad = self.render.attachNewNode("pad")
@@ -333,6 +454,22 @@ class Orbital(ShowBase):
         self.lines_root.attachNewNode(ls.create())
         self.trail_np = None
         self.pred_np = None
+        # milky-way band on a giant inward-facing sphere, tilted off the ecliptic
+        mwt = self._tex("assets/fx/milkyway.jpg")
+        if mwt:
+            sky = make_uv_sphere(8600, 32, 64)
+            sky.setTexture(mwt)
+            sky.setTwoSided(True)
+            sky.setLightOff()
+            sky.setShaderOff()
+            sky.setDepthWrite(False)
+            sky.setBin("background", 0)
+            sky.setP(28)
+            sky.setR(17)
+            sky.reparentTo(self.render)
+            sky.setAttrib(ColorBlendAttrib.make(
+                ColorBlendAttrib.MAdd, ColorBlendAttrib.OOne, ColorBlendAttrib.OOne))
+
         # layered starfield: many faint small + fewer bright large
         def shell(n):
             out = []
@@ -340,12 +477,30 @@ class Orbital(ShowBase):
                 z = random.uniform(-1, 1)
                 th = random.uniform(0, 2 * math.pi)
                 s = math.sqrt(max(0.0, 1 - z * z))
-                r = 9000
+                r = 8800
                 out.append((r * s * math.cos(th), r * s * math.sin(th), r * z))
             return out
         make_points(shell(2600), (0.62, 0.70, 0.82, 1), 1.0).reparentTo(self.render)
         make_points(shell(700), (0.85, 0.91, 0.98, 1), 2.0).reparentTo(self.render)
         make_points(shell(140), (1.0, 0.97, 0.9, 1), 3.0).reparentTo(self.render)
+
+        # the sun: a bright billboard glow far along the sun direction
+        gt = self._tex("assets/fx/glow.png")
+        if gt:
+            cm = CardMaker("sun")
+            cm.setFrame(-1, 1, -1, 1)
+            self.sun_sprite = self.render.attachNewNode(cm.generate())
+            self.sun_sprite.setTexture(gt)
+            self.sun_sprite.setTransparency(TransparencyAttrib.MAlpha)
+            self.sun_sprite.setAttrib(ColorBlendAttrib.make(
+                ColorBlendAttrib.MAdd, ColorBlendAttrib.OIncomingAlpha, ColorBlendAttrib.OOne))
+            self.sun_sprite.setColor(1.0, 0.97, 0.88, 1)
+            self.sun_sprite.setScale(340)
+            self.sun_sprite.setPos(Vec3(*SUN_DIR) * 7600)
+            self.sun_sprite.setBillboardPointEye()
+            self.sun_sprite.setLightOff()
+            self.sun_sprite.setShaderOff()
+            self.sun_sprite.setDepthWrite(False)
 
     # ---- HUD ----
     def _setup_hud(self):
@@ -396,6 +551,12 @@ class Orbital(ShowBase):
         self.hud_msg = OnscreenText(text="", parent=self.a2dTopCenter, pos=(0, -0.40),
                                     scale=0.05, fg=AMBER, align=TextNode.ACenter,
                                     mayChange=True, font=mono)
+        # big mission callouts (LIFTOFF / MAX-Q / ORBIT ACHIEVED ...)
+        self.big_text = OnscreenText(text="", parent=self.aspect2d, pos=(0, 0.32),
+                                     scale=0.085, fg=(0.55, 0.9, 1.0, 0),
+                                     align=TextNode.ACenter, mayChange=True,
+                                     font=self.font_disp,
+                                     shadow=(0, 0, 0, 0.9))
 
         # throttle (bottom-left)
         panel(self.a2dBottomLeft, (0.0, 0.42, 0.0, 0.14), (0.02, 0, 0.02))
@@ -420,7 +581,8 @@ class Orbital(ShowBase):
 
     def _setup_menu(self):
         mono, disp = self.font_mono, self.font_disp
-        self.menu = DirectFrame(parent=self.aspect2d, frameColor=(0.01, 0.02, 0.045, 0.86),
+        # translucent enough that the live 3D scene glows through behind it
+        self.menu = DirectFrame(parent=self.aspect2d, frameColor=(0.01, 0.02, 0.045, 0.55),
                                 frameSize=(-3, 3, -2, 2), state="normal", suppressMouse=True)
         card = DirectFrame(parent=self.menu, frameColor=(0.06, 0.10, 0.17, 0.97),
                            frameSize=(-0.66, 0.66, -0.74, 0.74))
@@ -441,12 +603,14 @@ class Orbital(ShowBase):
             DirectButton(parent=card, text=title, text_font=disp, scale=0.05, pos=(0, 0, y),
                          frameSize=(-11.5, 11.5, -1.7, 1.0), frameColor=bcol, text_fg=TXT,
                          text_align=TextNode.ACenter, text_pos=(0, 0.18), relief="flat",
+                         clickSound=self.snd_click,
                          command=self.start_scenario, extraArgs=[key])
             OnscreenText(text=desc, parent=card, pos=(0, y - 0.045), scale=0.03,
                          fg=DIM, align=TextNode.ACenter, font=mono)
         DirectButton(parent=card, text="RESUME", text_font=disp, scale=0.045, pos=(0, 0, -0.56),
                      frameSize=(-6, 6, -1.2, 1.4), frameColor=bcol, text_fg=TXT,
-                     text_align=TextNode.ACenter, relief="flat", command=self.resume)
+                     text_align=TextNode.ACenter, relief="flat", clickSound=self.snd_click,
+                     command=self.resume)
 
     def show_menu(self, on):
         self.menu_open = on
@@ -461,13 +625,14 @@ class Orbital(ShowBase):
         for k in ("shift", "control", "w", "s", "a", "d", "q", "e"):
             self.accept(k, self.held.__setitem__, [k, True])
             self.accept(k + "-up", self.held.__setitem__, [k, False])
-        self.accept("space", lambda: None if self.menu_open else self.sim.do_stage())
+        self.accept("space", self.do_stage)
         self.accept("z", lambda: setattr(self.sim, "throttle", 0.0 if self.sim.crashed else 1.0))
         self.accept("x", lambda: setattr(self.sim, "throttle", 0.0))
         holds = {"1": "prograde", "2": "retrograde", "3": "radialout", "4": "radialin",
                  "5": "normal", "6": "antinormal", "7": "target", "0": "off"}
         for k, mode in holds.items():
-            self.accept(k, lambda m=mode: None if self.menu_open else self.sim.set_hold(m))
+            self.accept(k, lambda m=mode: None if self.menu_open
+                        else (self.sim.set_hold(m), self.click()))
         for k in (",", "comma"):
             self.accept(k, self.set_warp, [-1])
         for k in (".", "period"):
@@ -484,6 +649,7 @@ class Orbital(ShowBase):
     def set_warp(self, d):
         if not self.menu_open:
             self.sim.set_warp(d)
+            self.click()
 
     def toggle_pause(self):
         if not self.menu_open:
@@ -520,7 +686,91 @@ class Orbital(ShowBase):
         self.cam_dist = {"pad": 8e3, "leo": 4e6, "tli": 6e7, "llo": 1.1e6}[name]
         self.cam_az = 0.8
         self.cam_el = 0.15 if name == "pad" else 0.35
+        # reset feel/FX state
+        self.s_dist = None
+        self.s_target = None
+        self.prev_sim_t = self.sim.t
+        self.events = set()
+        self.max_q = 0.0
+        self.big_until = 0.0
+        for d in self.debris:
+            d["np"].removeNode()
+        self.debris = []
+        if self.snd_rumble:
+            self.snd_rumble.stop()
+        # pre-seed callouts that are already true at the starting state, so
+        # "ORBIT ACHIEVED" doesn't fire the moment you spawn in orbit
+        info0 = self.sim.orbit_info()
+        if name != "pad":
+            self.events.update({"liftoff", "maxq"})
+        if (info0["body_name"] == "Earth" and info0["bound"]
+                and info0["peri_alt"] > 70000):
+            self.events.add("orbit")
+        if info0["body_name"] == "Moon":
+            self.events.update({"soi", "orbit"})
+            if info0["bound"] and info0["ra"] < P.MOON_SOI and info0["peri_alt"] > 0:
+                self.events.add("lunar")
         self.show_menu(False)
+
+    def do_stage(self):
+        if self.menu_open or self.sim.cur >= len(self.sim.stages):
+            return
+        # spawn a cosmetic jettisoned stage that drifts behind the rocket
+        sim = self.sim
+        np_ = self.render.attachNewNode("spent")
+        body = _cyl_cone(0.12, 0.12, -0.5, -0.05)
+        body.setColor(0.85, 0.87, 0.90, 1)
+        body.reparentTo(np_)
+        noz = _cyl_cone(0.05, 0.09, -0.5, -0.62)
+        noz.setColor(0.22, 0.26, 0.31, 1)
+        noz.reparentTo(np_)
+        np_.setTransparency(TransparencyAttrib.MAlpha)
+        self.debris.append({
+            "np": np_, "life": 7.0,
+            "pos": sim.pos,
+            "vel": P.vsub(sim.vel, P.vscl(sim.fwd, 18.0)),   # falls behind
+            "fwd": sim.fwd, "spin": random.uniform(-40, 40),
+        })
+        sim.do_stage()
+        if self.snd_stage:
+            self.snd_stage.play()
+
+    def big_event(self, key, text):
+        """Fire a one-shot mission callout with a chime."""
+        if key in self.events:
+            return
+        self.events.add(key)
+        self.big_text.setText(text)
+        self.big_until = systime.perf_counter() + 4.0
+        if self.snd_chime:
+            self.snd_chime.play()
+
+    def _check_events(self, info):
+        sim = self.sim
+        if sim.crashed:
+            return
+        alt, v = info["alt"], info["v"]
+        if sim.last_scenario == "pad":
+            if not sim.landed and sim.throttle > 0:
+                self.big_event("liftoff", "LIFTOFF")
+            # max-q: dynamic pressure peaking on the way up
+            if alt < P.ATM_TOP:
+                q = 0.5 * P.ATM_RHO0 * math.exp(-max(alt, 0) / P.ATM_H) * v * v
+                if q > self.max_q:
+                    self.max_q = q
+                elif self.max_q > 12000 and q < self.max_q * 0.9:
+                    self.big_event("maxq", "MAX-Q  —  PEAK AERO PRESSURE")
+        stg = sim.cur_stage()
+        if stg and sim.throttle > 0 and sim.fuel[sim.cur] <= 0:
+            self.big_event("meco%d" % sim.cur,
+                           stg["name"].upper() + " DEPLETED  —  [SPACE] TO STAGE")
+        if (info["body_name"] == "Earth" and info["bound"]
+                and info["peri_alt"] > 70000 and "orbit" not in self.events):
+            self.big_event("orbit", "ORBIT ACHIEVED")
+        if info["body_name"] == "Moon":
+            self.big_event("soi", "ENTERING LUNAR SPHERE OF INFLUENCE")
+            if info["bound"] and info["ra"] < P.MOON_SOI and info["peri_alt"] > 0:
+                self.big_event("lunar", "LUNAR ORBIT ACHIEVED")
 
     # ---- main loop ----
     def update(self, task):
@@ -541,13 +791,28 @@ class Orbital(ShowBase):
             k["roll"] = (1 if self.held.get("q") else 0) - (1 if self.held.get("e") else 0)
             self.sim.advance(dt, info)
             info = self.sim.orbit_info()
+            self._check_events(info)
             tr = self.sim.trail
             if not tr or P.vdist(tr[-1], self.sim.pos) > 6e3:
                 tr.append(self.sim.pos)
                 if len(tr) > 700:
                     tr.pop(0)
 
-        self._update_scene(info)
+        # engine rumble follows the throttle
+        if self.snd_rumble:
+            burning = bool(self.sim.cur_stage() and self.sim.throttle > 0
+                           and self.sim.fuel[self.sim.cur] > 0
+                           and not self.paused and not self.menu_open)
+            playing = self.snd_rumble.status() == self.snd_rumble.PLAYING
+            if burning and not playing:
+                self.snd_rumble.play()
+            elif not burning and playing:
+                self.snd_rumble.stop()
+            if burning:
+                self.snd_rumble.setVolume(0.25 + 0.75 * self.sim.throttle)
+                self.snd_rumble.setPlayRate(0.85 + 0.35 * self.sim.throttle)
+
+        self._update_scene(info, dt)
         self._update_hud(info)
         return task.cont
 
@@ -565,7 +830,7 @@ class Orbital(ShowBase):
         else:
             self.last_mouse = None
 
-    def _update_scene(self, info):
+    def _update_scene(self, info, dt=1 / 60):
         sim = self.sim
         mp, mv, _ = P.moon_state(sim.t, sim.angle0)
         self.earth.setH(math.degrees(sim.t * 7.292e-5))
@@ -580,7 +845,21 @@ class Orbital(ShowBase):
             self.cam_dist = P.clamp(8e3 + info["alt"] * 2.5, 8e3, 2.5e5)
         if self.cam_follow:
             self.cam_target = sim.pos
-        up = P.vnorm(P.vsub(self.cam_target, body_c))
+
+        # smooth the camera: exponential lerp of distance and target so zoom
+        # levels and target switches glide instead of snapping
+        kd = 1.0 - math.exp(-dt * 6.0)
+        kt = 1.0 - math.exp(-dt * 14.0)
+        self.s_dist = self.cam_dist if self.s_dist is None else \
+            self.s_dist + (self.cam_dist - self.s_dist) * kd
+        if self.s_target is None or P.vdist(self.s_target, self.cam_target) > self.s_dist * 4:
+            self.s_target = self.cam_target
+        else:
+            self.s_target = P.vadd(self.s_target,
+                                   P.vscl(P.vsub(self.cam_target, self.s_target), kt))
+        cam_t, cam_d = self.s_target, self.s_dist
+
+        up = P.vnorm(P.vsub(cam_t, body_c))
         if P.vlen(up) < 1e-6:
             up = (0.0, 0.0, 1.0)
         ref = (0.0, 0.0, 1.0) if abs(P.vdot(up, (0.0, 0.0, 1.0))) < 0.95 else (1.0, 0.0, 0.0)
@@ -590,9 +869,23 @@ class Orbital(ShowBase):
         off = P.vadd(P.vscl(P.vadd(P.vscl(east, math.cos(self.cam_az)),
                                    P.vscl(north, math.sin(self.cam_az))), ce),
                      P.vscl(up, se))
-        campos = P.vadd(self.cam_target, P.vscl(off, self.cam_dist))
-        dU = self.cam_dist * SCALE
+        campos = P.vadd(cam_t, P.vscl(off, cam_d))
+        dU = cam_d * SCALE
         ssz = P.clamp(dU * 0.04, 0.001, 1.8)
+
+        # the atmosphere halo is only meaningful seen from OUTSIDE; from inside
+        # it renders as a screen-filling wash, so hide it when the camera is in it
+        shell_r = P.EARTH.radius + P.ATM_TOP * 6
+        (self.atm.show if P.vlen(campos) > shell_r * 1.05 else self.atm.hide)()
+
+        burning = bool(sim.cur_stage() and sim.throttle > 0 and sim.fuel[sim.cur] > 0)
+
+        # camera shake while burning through the atmosphere
+        if burning and info["alt"] < 45000 and not self.paused and not self.menu_open:
+            mag = dU * 0.006 * sim.throttle * math.exp(-max(info["alt"], 0) / 15000)
+            campos = P.vadd(campos, (random.uniform(-1, 1) * mag / SCALE,
+                                     random.uniform(-1, 1) * mag / SCALE,
+                                     random.uniform(-1, 1) * mag / SCALE))
 
         # ship render position (planted on the surface when landed so it stands
         # upright on the pad rather than half-buried)
@@ -603,20 +896,44 @@ class Orbital(ShowBase):
 
         self.camera.setPos(to_render(campos))
         # aim at the rocket itself (not the surface point) so it stays framed
-        look = (rp + upv * (0.15 * ssz)) if self.cam_follow else to_render(self.cam_target)
+        look = (rp + upv * (0.15 * ssz)) if self.cam_follow else to_render(cam_t)
         self.camera.lookAt(look, upv)
         self.camLens.setNearFar(max(0.0005, dU * 0.02), max(20000, dU * 80))
         self.camLens.setFov(55)
+        # feed the camera position to the Earth shader (specular + rim)
+        self.earth.setShaderInput("cam_pos", self.camera.getPos(self.render))
 
         self.ship.setPos(rp)
         self.ship.lookAt(rp + rdir(sim.fwd))
         self.ship.setScale(ssz)
-        burning = bool(sim.cur_stage() and sim.throttle > 0 and sim.fuel[sim.cur] > 0)
         if burning:
-            self.flame.show()
-            self.flame.setSy(0.6 + sim.throttle * 1.7 + random.uniform(0, 0.15))
+            self.flame_root.show()
+            fl = 0.65 + sim.throttle * 1.15 + random.uniform(0, 0.18)
+            self.flame_root.setSy(fl)
+            if self.eng_glow:
+                self.eng_glow.setScale((0.32 + 0.5 * sim.throttle
+                                        + random.uniform(0, 0.08)) / max(fl, 1e-3))
         else:
-            self.flame.hide()
+            self.flame_root.hide()
+
+        # jettisoned stages drift behind and fade out
+        if self.debris:
+            dt_sim = max(0.0, sim.t - self.prev_sim_t)
+            alive = []
+            for d in self.debris:
+                d["pos"] = P.vadd(d["pos"], P.vscl(d["vel"], min(dt_sim, 4.0)))
+                d["life"] -= dt
+                if d["life"] > 0:
+                    d["np"].setPos(to_render(d["pos"]))
+                    d["np"].lookAt(to_render(P.vadd(d["pos"], d["fwd"])))
+                    d["np"].setScale(ssz)
+                    d["np"].setR(d["np"].getR() + d["spin"] * dt)
+                    d["np"].setAlphaScale(P.clamp(d["life"] / 3.0, 0.0, 1.0))
+                    alive.append(d)
+                else:
+                    d["np"].removeNode()
+            self.debris = alive
+        self.prev_sim_t = sim.t
 
         # launch pad (visible only while near it during ascent)
         if sim.last_scenario == "pad" and info["alt"] < self.LAUNCH_ALT:
@@ -702,6 +1019,12 @@ class Orbital(ShowBase):
             self.last_msg = sim.message
             self.msg_until = systime.perf_counter() + 4.0
         self.hud_msg.setText(sim.message if systime.perf_counter() < self.msg_until else "")
+
+        # mission callout fade (hold, then fade out over the last 1.2 s)
+        rem = self.big_until - systime.perf_counter()
+        a = P.clamp(rem / 1.2, 0.0, 1.0)
+        self.big_text.setFg((0.55, 0.9, 1.0, a))
+        self.big_text.setShadow((0, 0, 0, 0.9 * a))
 
 
 def fmt_km(m):

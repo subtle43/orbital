@@ -30,8 +30,12 @@ rem  a plain PyInstaller run would miss and the game would crash at startup.
   --icon orbital.ico ^
   --add-data "orbital.ico;." ^
   --add-data "assets\earth_surface.jpg;assets" ^
+  --add-data "assets\earth_night.jpg;assets" ^
+  --add-data "assets\earth_spec.jpg;assets" ^
   --add-data "assets\moon_surface.jpg;assets" ^
   --add-data "assets\fonts;assets\fonts" ^
+  --add-data "assets\fx;assets\fx" ^
+  --add-data "assets\sounds;assets\sounds" ^
   --collect-all panda3d ^
   --collect-all direct ^
   main.py
